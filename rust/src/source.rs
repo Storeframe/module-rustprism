@@ -217,14 +217,14 @@ pub fn decode(bytes: &[u8], header: &Header) -> Result<Source, Stop> {
     let pixels = match kind {
         Kind::Jpeg => decode_jpeg(bytes, size)?.ok_or_else(other_size)?,
         Kind::Png => {
-            let reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
-            let mut decoder = reader
+            let mut decoder = png_reader(bytes)
                 .into_decoder()
                 .map_err(|e| failed(format!("decode: {e}")))?;
             if decoder.dimensions() != size {
                 return Err(other_size());
             }
-            // The decoder's own allowance is no smaller than what the caller already accepted.
+            // The pixels are weighed by the caller, so the decoder gets no allowance of its own for them
+            // (the side-data bound of `png_reader` stays: this does not reach the `png` crate).
             let _ = decoder.set_limits(image::Limits::no_limits());
             let decoded =
                 DynamicImage::from_decoder(decoder).map_err(|e| failed(format!("decode: {e}")))?;
@@ -251,6 +251,22 @@ pub fn decode(bytes: &[u8], header: &Header) -> Result<Source, Stop> {
         alpha,
         pixels,
     })
+}
+
+/// What a PNG's side data (its colour profile above all) may take while the file is opened: the `png`
+/// crate's own default, far above any real profile. A larger profile is skipped and the picture is
+/// still read.
+const PNG_SIDE_DATA_BYTES: u64 = 64 << 20;
+
+/// The PNG reader of an original. The `png` crate takes its allowance for side data from these limits
+/// when the decoder is made, and `set_limits` afterwards does not change it, so the bound is set here;
+/// the pixels are weighed by the caller.
+fn png_reader(bytes: &[u8]) -> ImageReader<Cursor<&[u8]>> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(PNG_SIDE_DATA_BYTES);
+    reader.limits(limits);
+    reader
 }
 
 /// Why the JPEG library stopped reading: it leaves a picture by unwinding with this.
@@ -313,5 +329,42 @@ fn decode_jpeg(bytes: &[u8], expected: (u32, u32)) -> Result<Option<Vec<u8>>, St
             Ok(stop) => Err(failed(stop.0)),
             Err(other) => resume_unwind(other),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+
+    /// A 1x1 RGB PNG whose colour profile is `length` zero bytes.
+    fn png_with_profile(length: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = PngEncoder::new(&mut out);
+        if let Err(e) = encoder.set_icc_profile(vec![0; length]) {
+            unreachable!("test profile must be accepted: {e}");
+        }
+        if let Err(e) = encoder.write_image(&[1, 2, 3], 1, 1, ExtendedColorType::Rgb8) {
+            unreachable!("test picture must encode: {e}");
+        }
+        out
+    }
+
+    /// The length of the colour profile the PNG reader hands out, if it hands one out.
+    fn profile_length(bytes: &[u8]) -> Option<usize> {
+        match png_reader(bytes).into_decoder() {
+            Ok(mut decoder) => match decoder.icc_profile() {
+                Ok(profile) => profile.map(|profile| profile.len()),
+                Err(e) => unreachable!("test profile must be readable: {e}"),
+            },
+            Err(e) => unreachable!("test picture must open: {e}"),
+        }
+    }
+
+    #[test]
+    fn png_side_data_is_bounded_before_the_decoder_opens() {
+        assert_eq!(profile_length(&png_with_profile(1 << 20)), Some(1 << 20));
+        assert_eq!(profile_length(&png_with_profile(80 << 20)), None);
     }
 }
