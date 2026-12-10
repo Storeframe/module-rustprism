@@ -22,10 +22,11 @@ catalog, and one real shop with a custom theme, a front cache and about 450,000 
 
 1. Shop pictures are served as JPEG and PNG only. WebP and AVIF copies of the same pictures are
    much smaller. Magento itself does not make such copies.
-2. Magento's templates mark every product picture `loading="lazy"`, also the first one, and
-   content pictures not at all.
-3. A full `catalog:images:resize` is slow: PHP works on one core and decodes the original again
-   for every size. The first visitor of a new picture waits while PHP makes all its sizes.
+2. Magento's product list templates mark every product picture `loading="lazy"`, also the first
+   one, and content pictures not at all.
+3. A full `catalog:images:resize` is slow: PHP works on one core per process (queue consumers with
+   `--async` can share the work) and decodes the original again for every size. The first visitor
+   of a new picture waits while PHP makes all its sizes.
 
 The module solves 1 and 2. Point 3 is solved by a part of its own with one setting (see "Faster catalog
 resize").
@@ -47,7 +48,7 @@ resize").
 | AVIF for every resized size at resize time | 43.7 s for 960 files on eight cores | No: too slow for the request path |
 | Rewrite pictures that scripts control (option pickers, lazy loaders) | A script that swaps `src` would fight the `<source>` elements | No: left alone; a small script removes the sources when `src` changes |
 | Give the product gallery the copies through its own data | All gallery pictures of a real product page load as copies in three browser engines, none twice | **Yes** since 0.4.11, one setting |
-| Faster catalog resize in Rust (PHP decides, Rust draws) | A full resize in 25 s against 131 s in a throwaway shop; 12 s against 66 s for the same pictures on a real shop | **Yes** since 0.4.8, one setting, on by default since 0.4.9 |
+| Faster catalog resize in Rust (PHP decides, Rust draws) | A full resize in 25 s against 131 s in a throwaway shop; 21.4 s against 75.2 s for the same pictures on a real shop (12 s against 66 s less the command's own time) | **Yes** since 0.4.8, one setting, on by default since 0.4.9 |
 | Narrower widths for phones (`srcset` ladder 320 to 1024 px) | Estimated gain of 3 % of picture bytes on 3x phones | No, see its section |
 
 ## How it works
@@ -214,11 +215,15 @@ ten times the processor time of a WebP.
 Pages offer the formats that are set, when their copies exist. A format that is switched off stays
 on disk and is not offered.
 
-**The default is both formats (since 0.4.10; WebP alone before).** A page names the AVIF copy first
-and the WebP copy second, so a browser without AVIF still gets a smaller picture. A shop that ran
-with WebP keeps its copies; the background job adds the AVIF copies picture by picture, and a page
-offers each one from the moment it exists. The price is processor time, about eleven times that of
-WebP on the sample catalog, and the disk space of a second copy. A whole first pass with both
+**The default is both formats (since 0.4.10; WebP alone before).** Up to 0.4.16 a page named the
+AVIF copy first and the WebP copy second, so a browser without AVIF still got a smaller picture;
+since 0.4.17 a picture with a good AVIF copy is named as AVIF alone, and a browser without AVIF gets
+the original (see "The WebP only stands in"). A shop that ran with WebP keeps its copies; the
+background job adds the AVIF copies picture by picture, and a page rendered after a copy exists
+offers it (pages the page cache kept go on naming what they named until they are rendered again).
+The price is processor time, about eleven times that of WebP on the sample catalog (257 s against
+23 s; about ten times in the quality measurement of `rust/README.md`), and the disk space of a
+second copy. A whole first pass with both
 formats was measured on a test shop (0.4.11, four cores, two threads for the job, cron every five
 minutes with its four-minute budget): 46,074 pictures, 2,358.5 MB, from the first copy to the last
 in 8 hours 11 minutes, none failed. 46,012 AVIF copies take 857.1 MB (64 % smaller than their
@@ -340,7 +345,7 @@ any storage. Pictures are counted in page order from the first `<main>` start ta
 of a page that has none; pictures before it (a logo in the header) are not touched.
 
 - **Load pictures further down the page later.** The first two pictures lose a `loading="lazy"`
-  (Magento's own templates put it on every product picture, also the first). Every later picture
+  (Magento's product list templates put it on every product picture, also the first). Every later picture
   that has no `loading` and no `fetchpriority` attribute gets `loading="lazy"`.
 - **Load the main picture first.** On a page where no picture has `fetchpriority` and none is preloaded,
   the first of those two pictures that is at least 200 pixels wide gets `fetchpriority="high"`, and
@@ -364,7 +369,7 @@ bin/magento rustprism:status
 
 ```
 binary:        /var/www/html/vendor/storeframe/module-rustprism/bin/rustprism-x86_64
-version:       rustprism 0.2.1 (accepted: rustprism 0.2.1)
+version:       rustprism 0.5.1 (accepted: rustprism 0.5.1)
 binary check:  ok
 storage:       ok
 compression:   on (rustprism/compression/enabled), formats: avif, webp
@@ -416,8 +421,11 @@ why, the cron job logs one warning per run, and pages go on offering the copies 
 ### Switching off, and deleting the copies
 
 Pages rendered before a copy was written show the original until they are rendered again; the module
-never cleans the page cache. To switch off, set `rustprism/output/enabled` to 0 and clean the config
-and page caches: pages are as before. The copies can stay, or `pub/media/optimized` can be deleted
+never cleans the page cache. To switch off every change to pages, set `rustprism/output/enabled`,
+`rustprism/output/lazy`, `rustprism/output/priority` and, where it was switched on,
+`rustprism/output/dimensions` to 0, and clean the config and page caches: pages are as before. The
+last three change `<img>` tags without copies, so they work while `rustprism/output/enabled` is off.
+The copies can stay, or `pub/media/optimized` can be deleted
 as a whole: pages rendered afterwards name no copy that is not there, and the background job makes
 the copies again while making copies is on. A page the page cache kept from before the deletion names
 copies that are gone; the script above shows the originals, at the price of a failed request per
@@ -426,10 +434,12 @@ Clean the page cache after deleting the folder.
 
 ### Not covered
 
-- No narrower widths: the module adds no `srcset`, `sizes`, `width` or `height` of its own.
+- No narrower widths: the module adds no `srcset` or `sizes` of its own, and `width` and `height`
+  only with the setting for them, which is off by default.
 - Pictures that other scripts put into the page: a gallery that is not the core one, cart and
   wishlist pictures, content loaded later.
-- Pictures named in style sheets and inline styles (backgrounds).
+- Pictures named in style sheet files and in `style` attributes (backgrounds in a `<style>` element
+  of the page are covered since 0.4.2).
 - GIF, SVG and pictures that already are WebP or AVIF.
 - Media in the database or on remote storage: no copies are made and pages are not rewritten.
 - Access rules that exist only in the web server's configuration: a folder that is protected by a
@@ -504,7 +514,7 @@ still fewer bytes than without the copies (189 KB against 276 KB).
 | Parse the page as a document, or scan its tags? | Parsing and writing back changed unrelated bytes of the page; a tag scanner did not, at 1 to 5 ms per page | A tag scanner; every other byte stays |
 | When must the page be rewritten? | Magento's page cache saves the page at the default plugin order | The plugin runs before it, so the cache keeps the rewritten page |
 | Which picture is the main one? | "The first picture of the page" picked a menu thumbnail | Pictures are counted from the `<main>` element, and the main picture must be at least 200 px wide |
-| Which quality? | 25 photos against JPEG at quality 85: WebP at 80 is 0.43 of the bytes, AVIF at 65 is 0.29; AVIF takes about ten times the processor time | WebP 80 and AVIF 65, fixed; WebP is the default |
+| Which quality? | 25 photos against JPEG at quality 85: WebP at 80 is 0.43 of the bytes, AVIF at 65 is 0.29; AVIF takes about ten times the processor time | WebP 80 and AVIF 65, fixed; WebP alone was the default until 0.4.9, both formats since 0.4.10 |
 | Can the product gallery's first picture be wrapped? | The gallery script then loads the original as well: two downloads | Pictures inside the gallery container were left alone; since 0.4.11 the gallery gets the same copy through its data (see "The product gallery") |
 | Can option pickers keep working? | They set `img.src`, and the `<source>` would win over it | The script removes the sources when `src` or `srcset` changes |
 ## What was tested, and the result
@@ -568,8 +578,6 @@ visitor asks for a picture whose sizes do not exist yet. Measured on the real sh
 | The same, on eight cores | 1.4 s |
 | First request of a picture without sizes (24 files made) | 0.3 to 8.8 s |
 | The resize command when every file exists | 5 s |
-
-A survey found no existing module that replaces Magento's resize with native code.
 
 **The design.** Magento keeps deciding everything: which originals, which sizes, every target
 path, which files exist already. The module only hands Magento's resize service another image
@@ -699,7 +707,7 @@ product page the full-size copies (251 KB) were lighter than what was served wit
 |---|---|---|
 | Palette PNGs, PNGs with named transparency, 16-bit and low-depth PNGs | The first version refused them, so many logos and icons got no copy | Converted since the first release |
 | Flat logos and icons | The WebP is sometimes larger than the PNG | They keep their PNG; by design |
-| AVIF speed | 257 s against 23 s for WebP on the same 1,326 pictures | Until 0.4.9 WebP alone was the default. Since 0.4.10 both are made: the AVIF pass is long, runs once in the background, and WebP alone is one setting away |
+| AVIF speed | 257 s against 23 s for WebP on the same 1,326 pictures | Until 0.4.9 WebP alone was the default. Since 0.4.10 both are made: the AVIF pass is long, runs once in the background, and WebP alone is one `config:set` away (`rustprism/compression/formats`) |
 | Memory budget | The first budget counted decoding only. Measured: one 12-megapixel picture peaked at 337 MB for AVIF and 136 MB for WebP against 38 MB assumed, and more cores meant more work done one at a time | Since 0.2.1 each job is weighed by its format (about 32 bytes per pixel for AVIF, 13 for WebP, more with transparency) and admitted against the whole budget: a batch that peaked at 1.37 GiB peaks at 0.54 GiB |
 | Freed memory kept per thread by the C library | A batch grew to 1.10 GiB where 0.71 GiB was in use | The program starts itself once more with a trim threshold set |
 | Damaged JPEG check | It refused a healthy JPEG with bytes after its end and accepted a truncated one | Since 0.2.1 trailing bytes are fine and a decoder warning fails the picture |
@@ -723,8 +731,10 @@ page and engine, depending on what the engine loads late), none twice, none brok
 picture of the main content had its priority and the later ones loaded late. The pictures the
 gallery shows at first are plain images of the page there, so they are wrapped like any other.
 Not covered on such a storefront: pictures its scripts set later (the gallery after an option
-changed it, the lightbox), which stay originals. One thing seen and not looked into: after page output was
-switched off and the caches cleaned, the next page was still rewritten.
+changed it, the lightbox), which stay originals. After page output was switched off and the caches
+cleaned, the next page was still rewritten: lazy loading and the main picture first are settings of
+their own that work without copies, and stay on unless switched off themselves. Switching off every
+change to pages takes all of them (see "Switching off, and deleting the copies").
 
 ## Not tested
 

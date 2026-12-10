@@ -1,34 +1,43 @@
 # Rustprism
 
-Plug-and-play image compression for Magento 2 and Mage-OS, written in Rust. Converts images to WebP and AVIF automatically with cron, and serves them with picture tags and the original as fallback. Includes background images, lazy loading and main image first. Originals are never changed.
+Image compression for Magento 2 and Mage-OS, written in Rust. Converts images to WebP and AVIF with cron, and serves them with picture tags and the original as fallback. Includes background images, lazy loading and main image first. Originals are never changed.
 
 ## The problem
 
-A shop serves its pictures as JPEG and PNG. The same pictures as WebP or AVIF are a third to a
-quarter of the bytes, and current browsers show them. Magento does not make such copies,
-and its own templates mark every product picture to load late, also the first one a visitor sees.
+A shop serves its pictures as JPEG and PNG. The same pictures as WebP or AVIF are smaller, and
+current browsers show them: over whole catalogs the copies measured between a fifth and a little
+over half of the originals' bytes (see RESEARCH.md). Magento does not make such copies, and its
+product list templates mark every product picture to load late, also the first one a visitor sees.
 
 ## What the module does
 
 1. **Makes smaller copies.** A background job writes a WebP or AVIF copy of every JPEG and PNG
    under `pub/media` into a folder of its own (`pub/media/optimized`). A small Rust program does the
    pixel work. Every copy that is smaller than its original is kept. Originals are never changed.
-   Every picture gets a WebP copy first, because that is quick, and then its AVIF copy. The WebP
-   only stands in: a day after a picture has its AVIF copy, the WebP is removed.
+   On the first pass every picture gets a WebP copy first, because that is quick, and then its AVIF
+   copy; a picture added later gets its AVIF copy directly. The WebP only stands in: a day after a
+   picture has its AVIF copy, the WebP is removed.
 2. **Offers the copies in storefront pages.** A picture that has a copy is wrapped in a `<picture>`
    element. The original stays the fallback, so a browser that cannot show the copy shows the
    picture as before. The product gallery of Magento gets the copies of its pictures as well.
-3. **Loads pictures in a sensible order** (optional). The main picture first, pictures further down
-   the page later.
+3. **Loads pictures in a sensible order** (optional). Pictures are counted from the start of the main
+   content: the first two load at once, and the first large one of them gets priority; every later
+   picture loads when the visitor comes near it. The rule goes by count, not by where a picture
+   shows on the screen.
 
-4. **Makes Magento's own resize faster.** `catalog:images:resize` and
-   the first view of a new product picture draw every size in PHP on one core. With this on, Magento
-   still decides every size and path, and the Rust program draws them on all cores. Whatever it does
-   not handle, Magento draws as before.
+4. **Makes Magento's own resize faster.** `catalog:images:resize` draws every size in PHP, one core
+   per process, and decodes the original again for every size. With this on, Magento still decides
+   every size and path, and the Rust program decodes each original once and draws its sizes on all
+   cores. Whatever it does not handle, Magento draws as before. The first view of a new product
+   picture uses the program too, on a few threads; for small originals on a real shop it was not
+   faster than PHP.
 
-With everything switched off, pages are exactly as without the module.
-The module adds no database table and replaces no Magento class. If anything is wrong with the
-program, the shop behaves as if the module were not there.
+With everything switched off, the HTML of pages is exactly as without the module. Two parts stay in
+place and pass everything through: a small mixin on the product gallery's script, which changes only
+data the module marked, and the image factory the module hands Magento's resize service, which
+leaves every picture to Magento. The module adds no database table and no class preference. If
+anything is wrong with the program, no copies are made and Magento draws every resized picture
+itself.
 
 ## What it brings
 
@@ -36,12 +45,18 @@ Measured on a production shop with about 450,000 pictures:
 
 | | Before | After (WebP) |
 |---|---|---|
-| All pictures together: originals against their copies | 15.2 GB | 3.8 GB |
-| Picture bytes of the home page, on a phone | 1,314 KB | 720 KB |
-| Picture bytes of a product page, on a phone | 527 KB | 456 KB |
+| Originals against their WebP copies | 15.2 GB | 3.8 GB |
+| Picture bytes of the home page | 1,314 KB | 720 KB |
+| Picture bytes of a category page | 306 KB | 274 KB |
+| Picture bytes of a product page | 527 KB | 456 KB |
 
-The resize, on a production shop with 8 cores: the same 1,184 resized product pictures took
-66 seconds with PHP and 12 seconds with the program.
+These were measured with WebP copies; the AVIF pass over that shop was not measured. The page rows
+are a lab measurement in a browser with a phone-sized window and an empty cache, not the traffic of
+real visitors.
+
+The resize, on a production shop with 8 cores: the resize command for the same 1,184 resized product
+pictures took 75.2 seconds with PHP and 21.4 seconds with the program. Both include the 9.0 seconds
+the command takes when every file exists already.
 
 Smaller pictures save transfer. They do not by themselves make a page fast that is held back by
 scripts and style sheets: the Lighthouse score of that shop did not change.
@@ -49,7 +64,7 @@ scripts and style sheets: the Lighthouse score of that shop did not change.
 ## Requirements
 
 - Magento 2.4.8 to 2.4.9, or Mage-OS 3.5 to 4.x
-- PHP 8.1 to 8.5, allowed to start programs (`proc_open`)
+- PHP 8.2 to 8.5, allowed to start programs (`proc_open`)
 - Linux on x86_64 or aarch64, glibc 2.34 or newer
 - Media as plain files on the local disk
 
@@ -62,9 +77,10 @@ bin/magento rustprism:status
 ```
 
 Everything but one setting is on from the start. The background job begins to make the copies with its next run
-(every five minutes), and a page offers a copy as soon as it exists; until then it shows the original
-as before. `rustprism:status` says whether the program and the storage pass their checks, and how
-many pictures are waiting.
+(every five minutes). A page rendered after a copy exists offers it; until then it shows the
+original as before. Pages the page cache (or a cache in front of it) already holds keep the original
+until they are rendered again: the module never cleans the page cache. `rustprism:status` says
+whether the program and the storage pass their checks, and how many pictures are waiting.
 
 Look at the storefront when few pictures are waiting: a category, a product, a content page, and a
 product whose picture changes with an option.
@@ -80,7 +96,20 @@ bin/magento cache:clean config full_page
 Updating from 0.3.0 or older: the copies move from `pub/media/rustprism` to `pub/media/optimized`
 by themselves with the next run. Clean the page cache afterwards.
 
-To switch off, set the setting to 0 and clean the same caches. The copies can stay, or the
+To switch off every change to pages, set all of these to 0 and clean the same caches. Lazy loading,
+the main picture first and width and height change pages without any copies, so
+`rustprism/output/enabled` alone does not switch them off:
+
+```
+bin/magento config:set rustprism/output/enabled 0
+bin/magento config:set rustprism/output/lazy 0
+bin/magento config:set rustprism/output/priority 0
+bin/magento config:set rustprism/output/dimensions 0
+bin/magento cache:clean config full_page
+```
+
+`rustprism/output/dimensions` is off by default; the line matters only where it was switched on. Where
+a value was set for a website or store, set 0 at that scope too. The copies can stay, or the
 folder `pub/media/optimized` can be deleted as a whole (clean the page cache afterwards).
 
 ## Settings
@@ -99,18 +128,21 @@ that updates keeps what it had set and gets the new defaults for the rest.
 | Give pictures their width and height (off by default) | `rustprism/output/dimensions` | website, store |
 | Draw resized product pictures with the program | `rustprism/resize/enabled` | shop |
 
-The copies end up as AVIF, the smallest format current browsers show. An AVIF copy takes about ten
-times the processor time of a WebP, so the first pass over a large catalog takes hours in the
-background (measured: 46,000 pictures, 2.4 GB, in 8 hours 11 minutes on a four-core server where
-the job uses two cores). That is why the job makes a WebP copy of every picture first: on that same
-server every picture had its WebP copy after 45 minutes. Then it adds the AVIF copies, and a page names each
-one as soon as it exists. The WebP only stands in. Once a picture has its AVIF copy, pages name
-that alone; a day later the WebP file is removed, so no page the cache kept still asks for it (a
-page cache set to keep pages longer than a day sets that wait instead). A browser that
-cannot show AVIF, a few percent of visitors on old versions, then gets the original picture. A
-picture whose AVIF copy would be larger than the original keeps its WebP. A picture added later
-gets its AVIF copy directly, with the next run of the job. There is no format to
-choose. Clean the page cache after changing a setting of the five that begin with
+The copies end up as AVIF. At the fixed qualities the module uses (AVIF 65, WebP 80) an AVIF is
+about 0.29 of the bytes of a quality-85 JPEG and a WebP about 0.43; at equal measured quality the
+two are about the same size (`rust/README.md`). An AVIF copy takes about ten times the processor
+time of a WebP, so the first pass over a large catalog takes hours in the background (measured:
+46,000 pictures, 2.4 GB, in 8 hours 11 minutes on a four-core server where the job uses two cores).
+That is why the job makes a WebP copy of every picture first: on that same server every picture had
+its WebP copy after 45 minutes. Then it adds the AVIF copies, and a page rendered after a copy
+exists names it. The WebP only stands in. Once a picture has its AVIF copy, pages name that alone; a
+day later the WebP file is removed, so no page the cache kept still asks for it (a page cache set to
+keep pages longer than a day sets that wait instead). A browser that cannot show AVIF, a few percent
+of visitors on old versions, then gets the original picture. A picture whose AVIF copy would be
+larger than the original keeps its WebP. A picture added later gets its AVIF copy directly, with the
+next run of the job. There is no admin field for the formats; a server that must not spend the
+processor time on AVIF can set `rustprism/compression/formats` to `webp` with `bin/magento
+config:set`. Clean the page cache after changing a setting of the six that begin with
 `rustprism/output`.
 
 ## Commands

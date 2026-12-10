@@ -1,6 +1,6 @@
 {
     "name": "storeframe/module-rustprism",
-    "description": "Plug-and-play image compression for Magento 2 and Mage-OS, written in Rust. Converts images to WebP and AVIF automatically with cron, and serves them with picture tags and the original as fallback. Includes background images, lazy loading and main image first. Originals are never changed.",
+    "description": "Image compression for Magento 2 and Mage-OS, written in Rust. Converts images to WebP and AVIF with cron, and serves them with picture tags and the original as fallback. Includes background images, lazy loading and main image first. Originals are never changed.",
     "type": "magento2-module",
     "license": "OSL-3.0",
     "authors": [
@@ -11,7 +11,7 @@
         }
     ],
     "require": {
-        "php": "~8.1.0||~8.2.0||~8.3.0||~8.4.0||~8.5.0",
+        "php": "~8.2.0||~8.3.0||~8.4.0||~8.5.0",
         "magento/framework": "^103.0.8",
         "magento/module-config": "^101.2.8",
         "magento/module-cron": "^100.4.8",
