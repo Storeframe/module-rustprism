@@ -93,7 +93,7 @@ class CommandsTest extends TestCase
 
         $this->assertSame(implode("\n", [
             'binary:        ' . $this->kit->binary->path(),
-            'version:       rustprism 0.5.0 (accepted: rustprism 0.5.0)',
+            'version:       rustprism 0.5.1 (accepted: rustprism 0.5.1)',
             'binary check:  ok',
             'storage:       ok',
             'compression:   on (rustprism/compression/enabled), formats: webp',
@@ -171,7 +171,7 @@ class CommandsTest extends TestCase
         $tester = $this->showStatus([Settings::XML_PATH_ENABLED => '0', Settings::XML_PATH_OUTPUT_ENABLED => '0']);
 
         $this->assertStringContainsString(
-            "version:       unavailable (accepted: rustprism 0.5.0)\n",
+            "version:       unavailable (accepted: rustprism 0.5.1)\n",
             $tester->getDisplay()
         );
         $this->assertStringContainsString("binary check:  binary missing: ", $tester->getDisplay());

@@ -659,6 +659,27 @@ real picture optimiser of another module on save, the ARM build on a real shop, 
 that runs for days (it checks the binary once when it starts), and how the pictures of the program
 compare pixel by pixel with those of another image adapter than GD2.
 
+### PNG side data is bounded before decoding (0.4.19, program 0.5.1)
+
+A review on 2026-12-10 found that a small PNG could make the draw job take far more memory than its
+budget allows. The `png` crate inflates a picture's colour profile (`iCCP`) when the decoder is made,
+up to an allowance it takes from the reader's limits at that moment; the `image` crate's default is
+512 MiB, and setting limits on the decoder afterwards does not reach the `png` crate. The draw job
+then lifts the decoder's limits for the pixels, which the budget already weighs, but the profile had
+been inflated before that. The copy job is not affected: it reads the profile itself, capped at
+4 MiB, and refuses a picture whose profile is not sRGB before anything is decoded.
+
+The reader now opens with a side-data allowance of 64 MiB, the `png` crate's own default and far
+above any real profile. A larger profile is skipped and the picture is still drawn; any other side
+chunk above 64 MiB makes the decode fail, and Magento then draws that picture itself, as for every
+picture the program does not handle.
+
+| Check | 0.5.0 | 0.5.1 |
+|---|---|---|
+| Draw job, 64x64 PNG of 408 KB whose profile inflates to 400 MiB | drawn, 414 MB resident | drawn, 70 MB resident |
+| Draw and copy jobs on a real 1200x1200 RGBA PNG and a baseline JPEG | reference | the same bytes |
+| Unit test: a 1 MiB profile is read, an 80 MiB profile is skipped | 80 MiB read whole | passes |
+
 ## Narrower pictures for phones: investigated, not built
 
 Of 2,000 random pictures of the real shop, 25 %

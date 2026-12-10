@@ -21,7 +21,7 @@ use Magento\Framework\Component\ComponentRegistrar;
 class Binary
 {
     /** `rustprism --version` output this module release accepts. */
-    public const ACCEPTED_VERSION = 'rustprism 0.5.0';
+    public const ACCEPTED_VERSION = 'rustprism 0.5.1';
 
     /** Seconds the program may take to print its version. */
     private const VERSION_LIMIT = 5.0;
