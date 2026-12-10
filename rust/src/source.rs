@@ -253,9 +253,10 @@ pub fn decode(bytes: &[u8], header: &Header) -> Result<Source, Stop> {
     })
 }
 
-/// What a PNG's side data (its colour profile above all) may take while the file is opened: the `png`
-/// crate's own default, far above any real profile. A larger profile is skipped and the picture is
-/// still read.
+/// What the `png` crate may take while the file is opened: side data (the colour profile above all)
+/// and one row of pixels. It is the crate's own default, far above any real profile or row. A profile
+/// that inflates beyond it is skipped and the picture is still read; a larger chunk, or a row of more
+/// than 16 million pixels, makes the decode fail, and Magento then draws that picture.
 const PNG_SIDE_DATA_BYTES: u64 = 64 << 20;
 
 /// The PNG reader of an original. The `png` crate takes its allowance for side data from these limits

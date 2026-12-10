@@ -669,9 +669,10 @@ then lifts the decoder's limits for the pixels, which the budget already weighs,
 been inflated before that. The copy job is not affected: it reads the profile itself, capped at
 4 MiB, and refuses a picture whose profile is not sRGB before anything is decoded.
 
-The reader now opens with a side-data allowance of 64 MiB, the `png` crate's own default and far
-above any real profile. A larger profile is skipped and the picture is still drawn; any other side
-chunk above 64 MiB makes the decode fail, and Magento then draws that picture itself, as for every
+The reader now opens with an allowance of 64 MiB, the `png` crate's own default, for side data and
+one row of pixels: far above any real profile or row. A profile that inflates beyond it is skipped
+and the picture is still drawn. A chunk stored larger than 64 MiB, or a picture more than about 16
+million pixels wide, makes the decode fail, and Magento then draws that picture itself, as for every
 picture the program does not handle.
 
 | Check | 0.5.0 | 0.5.1 |
